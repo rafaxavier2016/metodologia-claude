@@ -222,4 +222,41 @@ Todo prompt reenviado, toda camada redundante e todo histórico sem poda é dinh
 
 ---
 
+## 7. Regressão eficiente — como provar que a bateria está verde *(adicionado 2026-12-01)*
+
+O princípio 4 diz "bateria estável, várias vezes verde". O que ele protege é a **variância do LLM**: um verde pode ser sorte. Repetir 3× uma bateria inteira, em série, e só olhar no fim, cumpre a letra e perde o espírito — é lento, caro, e o vermelho aparece quando é caro consertar. Esta seção diz **como** provar, por situação. O princípio não muda; o método sim.
+
+### 7.1 Classifique cada caso uma vez (dado, não código)
+- **`det` (determinístico):** a asserção lê saída produzida por **código** — trilho, template fixo, regex, SQL, máquina de estados, mecânica de espera. Sem LLM na cadeia entre a entrada e o que se verifica. Código não tem variância: **1× basta**.
+- **`llm`:** há um LLM em qualquer ponto da cadeia decisiva (redige o texto verificado, emite a tag que escolhe a rota, extrai o campo que o código valida). **Repete N× (3 por padrão).**
+- Regras de desempate: na dúvida, `llm`. Caso que **já flakou alguma vez vira `llm` pra sempre**. A classificação mora num arquivo de dados ao lado dos casos (ex.: `bateria_casos.json`), com `areas` (que parte do sistema o caso cobre) e `nota`.
+- Casos com **efeito global** (cron de follow-up, consulta que lê o estado de outro caso) ficam numa **cauda serial** e rodam depois do pool, na ordem declarada.
+
+### 7.2 Rode em paralelo — com as 3 condições
+Casos independentes rodam ao mesmo tempo (pool de 6-8). Só é válido se: (1) cada caso usa **seu próprio identificador de teste** (número, e-mail, id) e nunca o de outro; (2) cada identificador é **limpo antes de cada rodada** por um mecanismo que só aceita identificadores de teste (guard duplo: no gateway e no banco); (3) nada compartilhado fora do próprio identificador — o que compartilha vai pra cauda serial. **Prova de equivalência obrigatória** ao adotar: a mesma bateria em paralelo tem de reproduzir o resultado da serial (medido em 01/12 no Tenant Zero: serial 1h40 → paralela ≈17 min com pool de 8 (6× mais rápido), 65/65 depois de corrigir a semente do caso 9 que a limpeza apagava — achado pela própria prova, mesmo resultado).
+
+### 7.3 Qual prova em cada situação
+| Situação | O que rodar | Quantas vezes | Verde quando | Fail-fast |
+|---|---|---|---|---|
+| **Construindo** (mexi num nó/prompt/SQL) | só os casos das `areas` tocadas + os `det` da vizinhança | 1× | todos passam | **sim** — para no 1º vermelho, conserta com evidência, repete só esses |
+| **Fechando um bloco/onda** | `llm` da bateria toda + `det` | `llm` 3× · `det` 1× | `det` 1/1 e `llm` 3/3 | **não** — precisa ver todos pra separar flake de bug |
+| **Antes de promover** | bateria completa | 1× no estado final do staging | 100% | não |
+| **Canário em produção** | 1 conversa real controlada + sondas | 1× | efeito concreto no banco e no canal (não "200 OK") | — |
+| **Hotfix urgente** | casos das `areas` tocadas + os `det` todos | 1× | 100% | sim |
+| **Só mudou prompt do LLM** | `llm` das `areas` tocadas | 3× | 3/3 | não |
+| **Só mudou código/SQL** | `det` + `llm` das `areas` tocadas | `det` 1× · `llm` 1× | 100% | sim |
+
+### 7.4 Veredicto em 3 cores (e o que fazer em cada uma)
+- **VERDE** — critério da linha acima atendido. Pode seguir.
+- **AMARELO** — algum `llm` passou **em parte** (ex.: 2/3). É **flake ou bug intermitente**: abra a execução que falhou, leia a evidência (resposta, estado no banco, tag emitida) e decida: (a) a lógica estava certa e o texto variou → endurecer **a asserção** (checar semântica, não string) ou **o prompt**, registrar; (b) a lógica errou às vezes → bug, conserta. **Nunca "rodar até ficar verde"** sem evidência — isso só mede sorte.
+- **VERMELHO** — qualquer `det` falhou, ou algum `llm` 0/N. Bug. Diagnóstico com evidência antes de mexer (seção 2).
+
+### 7.5 O que NÃO vale
+- Repetir uma rodada que falhou sem ler por quê.
+- Reclassificar um caso de `llm` pra `det` pra ele parar de incomodar.
+- Pular a prova completa 1× antes de promover porque "os blocos passaram".
+- Deixar dado de teste no banco entre rodadas: caso de "primeiro contato" falha por estado sujo, não por bug — e você vai caçar um fantasma.
+
+---
+
 *Este guia é um companheiro genérico de boas práticas. Um projeto pode ter, além dele, regras específicas próprias (ambientes, nomes, ferramentas, convenções) que detalham como estes princípios se aplicam ali.*
